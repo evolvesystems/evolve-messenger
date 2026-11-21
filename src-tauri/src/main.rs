@@ -22,6 +22,7 @@ use tauri_plugin_updater::UpdaterExt;
 mod badge;
 mod diag;
 mod guard;
+mod offline;
 mod quiet;
 mod start;
 mod unread;
@@ -37,6 +38,9 @@ const UNREAD_POLL_SECS: u64 = 15;
 static AWAY_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Files being saved right now (an automatic install never starts while one is).
 static DOWNLOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Offline page (1.0.10): which page load is the latest to start, and which the latest to finish; the 15 s stall timer only looks at the FIRST load of the run.
+static LOAD_STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LOAD_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STARTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn now_secs() -> u64 {
@@ -131,6 +135,15 @@ async fn open_external_url(app: tauri::AppHandle, webview: tauri::Webview, url: 
 fn go_home(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window(WINDOW) {
         if let Ok(u) = tauri::Url::parse(&start::start_url()) {
+            let _ = w.navigate(u);
+        }
+    }
+}
+
+/// The bundled offline page (1.0.10): shown when a load of the app host failed or never finished. The page asks the site itself and goes to the chat when it answers. The only other navigation in the shell besides go_home.
+fn show_offline(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        if let Ok(u) = tauri::Url::parse(&offline::offline_url()) {
             let _ = w.navigate(u);
         }
     }
@@ -302,6 +315,10 @@ fn main() {
                 .on_navigation({
                     let h = app.handle().clone();
                     move |url| {
+                        // the shell's own navigation to the offline page (the EXACT data address, nothing else with that scheme)
+                        if offline::is_offline_url(url.as_str()) {
+                            return true;
+                        }
                         if guard::is_navigation_allowed(url.scheme(), url.host_str(), url.username(), url.password(), url.port()) {
                             return true;
                         }
@@ -346,8 +363,27 @@ fn main() {
                 .visible(!hidden)
                 .on_page_load(|webview, payload| {
                     let u = payload.url();
+                    if let PageLoadEvent::Started = payload.event() {
+                        // a FIRST load that never finishes within 15 s is replaced by the offline page (a later slow load is left alone)
+                        let n = LOAD_STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        if n == 1 {
+                            let h = webview.app_handle().clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(offline::STALL_MS));
+                                if LOAD_FINISHED.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                                    show_offline(&h);
+                                }
+                            });
+                        }
+                    }
                     if let PageLoadEvent::Finished = payload.event() {
+                        LOAD_FINISHED.store(LOAD_STARTED.load(std::sync::atomic::Ordering::SeqCst).max(1), std::sync::atomic::Ordering::SeqCst);
                         diag::crumb(&format!("page-load finished {}{}", u.host_str().unwrap_or("?"), u.path()));
+                        // a finished load that did not end on the app host over https (the webview's own error page) becomes the offline page
+                        if offline::should_show_offline(u.as_str(), true, 0, guard::APP_HOST) {
+                            show_offline(webview.app_handle());
+                            return;
+                        }
                         if guard::is_app_url(u.scheme(), u.host_str()) {
                             let _ = webview.eval(&EXTERNAL_LINKS_JS.replace("__HOST__", guard::APP_HOST).replace("__START__", start::START_PATH));
                             let _ = webview.eval(&UNREAD_POLL_JS.replace("__HOST__", guard::APP_HOST));

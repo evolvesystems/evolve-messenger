@@ -163,11 +163,13 @@ fn nothing_in_the_shell_reloads_or_navigates_on_a_resize() {
     let src = main_rs();
     assert!(!src.contains("WindowEvent::Resized"), "no resize handler");
     assert!(!src.contains("location.reload") && !src.contains("location.href") && !src.contains("location.replace"), "no scripted reload anywhere");
-    // 1.0.8: the ONE explicit navigation is go_home (tray Home, a refused address on our own host), never from a resize or a timer.
-    assert_eq!(src.matches(".navigate(").count(), 1, "exactly one navigate call");
-    let g = src.find("fn go_home(").expect("go_home");
-    let end = g + src[g..].find("\n}\n").unwrap();
-    assert!(src[g..end].contains(".navigate("), "and it is inside go_home");
+    // 1.0.8: go_home (tray Home, a refused address on our own host); 1.0.10: show_offline (the offline page). Exactly these two, never from a resize.
+    assert_eq!(src.matches(".navigate(").count(), 2, "exactly two navigate calls");
+    for f in ["fn go_home(", "fn show_offline("] {
+        let g = src.find(f).expect(f);
+        let end = g + src[g..].find("\n}\n").unwrap();
+        assert!(src[g..end].contains(".navigate("), "a navigate is inside {f}");
+    }
 }
 
 #[test]
@@ -225,7 +227,7 @@ fn the_node_harnesses_for_the_page_scripts_pass() {
     if std::process::Command::new("node").arg("--version").output().is_err() {
         return;
     }
-    for (harness, script) in [("tests/links_harness.mjs", "src/links.js"), ("tests/back_to_chat_harness.mjs", "src/back_to_chat.js")] {
+    for (harness, script) in [("tests/links_harness.mjs", "src/links.js"), ("tests/back_to_chat_harness.mjs", "src/back_to_chat.js"), ("tests/offline_harness.mjs", "src/offline.html")] {
         let out = std::process::Command::new("node").arg(harness).arg(script).output().expect("node runs");
         assert!(out.status.success(), "{harness}: {}", String::from_utf8_lossy(&out.stdout));
     }
@@ -245,4 +247,18 @@ fn the_shell_has_a_strict_content_security_policy_for_its_own_pages() {
     let script = csp.split(';').find(|d| d.trim_start().starts_with("script-src")).expect("script-src");
     assert!(!script.contains("unsafe-inline") && !script.contains("unsafe-eval") && !script.contains('*') && !script.contains("http"), "no inline, eval, wildcard or remote script: {script}");
     assert!(!csp.contains("unsafe-eval") && !csp.contains(" * "), "no eval or bare wildcard anywhere");
+}
+
+/// 1.0.10: the offline page is wired: its module, the exact-address allowance in on_navigation, the stall timer on the first load only, and the swap on a finished load that is not the app host.
+#[test]
+fn the_offline_page_is_wired_into_the_page_load_and_the_navigation_guard() {
+    let src = main_rs();
+    let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(src.contains("mod offline;"));
+    assert!(flat.contains("ifoffline::is_offline_url(url.as_str()){returntrue;}"), "the shell's own navigation to the offline address passes the guard, only that exact address");
+    let nav_start = src.find(".on_navigation({").expect("on_navigation");
+    assert!(src[nav_start..nav_start + 700].contains("offline::is_offline_url"), "and it is checked first in on_navigation");
+    assert!(flat.contains("offline::should_show_offline(u.as_str(),true,0,guard::APP_HOST)"), "a finished load that is not the app host becomes the offline page");
+    assert!(flat.contains("ifn==1{") && flat.contains("offline::STALL_MS"), "the stall timer runs for the first load only");
+    assert!(!fs::read_to_string("src/offline.html").unwrap().contains("invoke("), "the offline page calls no shell command");
 }
