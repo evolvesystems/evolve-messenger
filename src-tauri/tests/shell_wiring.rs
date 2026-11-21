@@ -231,3 +231,18 @@ fn the_node_harnesses_for_the_page_scripts_pass() {
     }
     assert!(fs::metadata("tests/links_harness.mjs").is_ok());
 }
+
+/// 1.0.10 (Auditor minor 2): the policy for the pages Tauri serves itself (docs/CSP_1_0_10.md). Not null, no wildcard or remote script, no unsafe-eval, the closing directives present.
+#[test]
+fn the_shell_has_a_strict_content_security_policy_for_its_own_pages() {
+    let conf = fs::read_to_string("tauri.conf.json").expect("tauri.conf.json").replace("\r\n", "\n");
+    assert!(!conf.contains("\"csp\": null"), "the policy is set");
+    let start = conf.find("\"csp\": \"").expect("a csp string") + 8;
+    let csp = &conf[start..start + conf[start..].find('"').expect("end of the csp string")];
+    for need in ["default-src 'self'", "script-src 'self';", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "ipc:", "http://ipc.localhost"] {
+        assert!(csp.contains(need), "csp has {need}: {csp}");
+    }
+    let script = csp.split(';').find(|d| d.trim_start().starts_with("script-src")).expect("script-src");
+    assert!(!script.contains("unsafe-inline") && !script.contains("unsafe-eval") && !script.contains('*') && !script.contains("http"), "no inline, eval, wildcard or remote script: {script}");
+    assert!(!csp.contains("unsafe-eval") && !csp.contains(" * "), "no eval or bare wildcard anywhere");
+}
