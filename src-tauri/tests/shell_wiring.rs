@@ -261,4 +261,8 @@ fn the_offline_page_is_wired_into_the_page_load_and_the_navigation_guard() {
     assert!(flat.contains("offline::should_show_offline(u.as_str(),true,0,guard::APP_HOST)"), "a finished load that is not the app host becomes the offline page");
     assert!(flat.contains("ifn==1{") && flat.contains("offline::STALL_MS"), "the stall timer runs for the first load only");
     assert!(!fs::read_to_string("src/offline.html").unwrap().contains("invoke("), "the offline page calls no shell command");
+    let so = src.find("fn show_offline(").expect("show_offline");
+    assert!(src[so..so + 500].contains("offline::swap_allowed(&swaps, now)"), "the swap cap is checked before navigating");
+    let so_end = so + src[so..].find("\n}\n").unwrap();
+    assert!(src[so..so_end].find("offline::swap_allowed").unwrap() < src[so..so_end].find(".navigate(").unwrap(), "and it comes before the navigate");
 }

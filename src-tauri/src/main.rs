@@ -38,9 +38,11 @@ const UNREAD_POLL_SECS: u64 = 15;
 static AWAY_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Files being saved right now (an automatic install never starts while one is).
 static DOWNLOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// Offline page (1.0.10): which page load is the latest to start, and which the latest to finish; the 15 s stall timer only looks at the FIRST load of the run.
+/// Offline page (1.0.10): which page load is the latest to start, and which the latest to finish; the 25 s stall timer only looks at the FIRST load of the run.
 static LOAD_STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LOAD_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// When the offline page was last shown (seconds), for the 3-in-60-s cap.
+static OFFLINE_SWAPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static STARTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn now_secs() -> u64 {
@@ -142,6 +144,16 @@ fn go_home(app: &tauri::AppHandle) {
 
 /// The bundled offline page (1.0.10): shown when a load of the app host failed or never finished. The page asks the site itself and goes to the chat when it answers. The only other navigation in the shell besides go_home.
 fn show_offline(app: &tauri::AppHandle) {
+    // at most three swaps in 60 seconds: a platform that reports the offline page in an odd form can never make the window loop
+    {
+        let now = now_secs();
+        let mut swaps = OFFLINE_SWAPS.lock().unwrap_or_else(|e| e.into_inner());
+        if !offline::swap_allowed(&swaps, now) {
+            return;
+        }
+        swaps.retain(|t| now.saturating_sub(*t) < 60);
+        swaps.push(now);
+    }
     if let Some(w) = app.get_webview_window(WINDOW) {
         if let Ok(u) = tauri::Url::parse(&offline::offline_url()) {
             let _ = w.navigate(u);
@@ -364,7 +376,7 @@ fn main() {
                 .on_page_load(|webview, payload| {
                     let u = payload.url();
                     if let PageLoadEvent::Started = payload.event() {
-                        // a FIRST load that never finishes within 15 s is replaced by the offline page (a later slow load is left alone)
+                        // a FIRST load that never finishes within 25 s is replaced by the offline page (a later slow load is left alone)
                         let n = LOAD_STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                         if n == 1 {
                             let h = webview.app_handle().clone();
