@@ -27,6 +27,7 @@ mod quiet;
 mod start;
 mod unread;
 mod update_error;
+mod update_gate;
 mod update_status;
 
 static SIGNED_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -44,6 +45,9 @@ static LOAD_STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 static LOAD_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// When the offline page was last shown (seconds), for the 3-in-60-s cap.
 static OFFLINE_SWAPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Footer update commands (1.0.11, Auditor minor 1): when the last footer check started and when one last returned ready (0 = none / used).
+static FOOTER_CHECK_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FOOTER_READY_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STARTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn now_secs() -> u64 {
@@ -227,6 +231,12 @@ async fn check_for_updates(app: tauri::AppHandle, webview: tauri::Webview) -> Re
     if !from_app(&webview) {
         return Err("check_for_updates: not allowed from this page".to_string());
     }
+    let now = now_secs().max(1);
+    if !update_gate::may_check(FOOTER_CHECK_AT.load(std::sync::atomic::Ordering::SeqCst), now) {
+        return Ok(update_status::error("wait"));
+    }
+    FOOTER_CHECK_AT.store(now, std::sync::atomic::Ordering::SeqCst);
+    FOOTER_READY_AT.store(0, std::sync::atomic::Ordering::SeqCst);
     let updater = match app.updater() {
         Ok(u) => u,
         Err(_) => return Ok(update_status::error("unavailable")),
@@ -239,10 +249,17 @@ async fn check_for_updates(app: tauri::AppHandle, webview: tauri::Webview) -> Re
                 let _ = item.0.set_enabled(true);
             }
             *app.state::<PendingUpdate>().0.lock().unwrap() = Some(update);
+            FOOTER_READY_AT.store(now_secs().max(1), std::sync::atomic::Ordering::SeqCst);
             Ok(update_status::ready(&version))
         }
         Ok(None) => Ok(update_status::LATEST.to_string()),
         Err(e) => {
+            // a failed signature / verification is NOT a bad connection (Auditor minor 2): it is reported as "failed" and logged on its own line, so an attack on the feed never looks like Wi-Fi
+            let msg = e.to_string();
+            if update_error::classify(update_error::Stage::Download, &msg) == update_error::Kind::Signature {
+                diag::log(&format!("update: footer check SIGNATURE failure: {}", update_error::encode(update_error::Kind::Signature, &msg)));
+                return Ok(update_status::error("failed"));
+            }
             diag::log(&format!("update: footer check failed: {}", e));
             Ok(update_status::error("network"))
         }
@@ -254,6 +271,11 @@ async fn check_for_updates(app: tauri::AppHandle, webview: tauri::Webview) -> Re
 async fn install_update_now(app: tauri::AppHandle, webview: tauri::Webview) -> Result<(), String> {
     if !from_app(&webview) {
         return Err("install_update_now: not allowed from this page".to_string());
+    }
+    // only within two minutes of a footer check that returned ready, and once: a script on any page cannot force an install and restart cold (Auditor minor 1)
+    let ready_at = FOOTER_READY_AT.swap(0, std::sync::atomic::Ordering::SeqCst);
+    if !update_gate::may_install(ready_at, now_secs()) {
+        return Err("install_update_now: check for updates first".to_string());
     }
     install_update(app).await;
     Ok(())

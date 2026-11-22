@@ -282,7 +282,27 @@ fn the_footer_commands_are_app_only_take_no_argument_and_install_only_the_pendin
     let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(flat.contains("generate_handler![report_unread,report_signed_out,open_external_url,check_for_updates,install_update_now]"), "the handler lists exactly these five");
     let inst = src.find("async fn install_update_now(").unwrap();
-    let inst_body = &src[inst..inst + 400];
+    let inst_body = &src[inst..inst + 900];
     assert!(inst_body.contains("install_update(app).await;"), "install_update_now only calls the tray's own install of the pending update");
     assert!(!inst_body.contains("download(") && !inst_body.contains("Url"), "it never fetches from an address of its own");
+}
+
+/// 1.0.11 Auditor minors 1 and 2: one check a minute, an install only within two minutes of a ready check and once, a signature failure is "failed" and logged on its own.
+#[test]
+fn the_footer_commands_are_rate_limited_and_a_signature_failure_is_not_a_connection_error() {
+    let src = main_rs();
+    let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(src.contains("mod update_gate;"));
+    assert!(flat.contains("if!update_gate::may_check(FOOTER_CHECK_AT.load(std::sync::atomic::Ordering::SeqCst),now){returnOk(update_status::error(\"wait\"));}"), "a second check inside a minute is refused");
+    assert!(flat.contains("FOOTER_READY_AT.store(now_secs().max(1),std::sync::atomic::Ordering::SeqCst);"), "a ready answer opens the install window");
+    let inst = src.find("async fn install_update_now(").unwrap();
+    let body = &src[inst..inst + 900];
+    let gate = body.find("update_gate::may_install(").expect("the gate");
+    let call = body.find("install_update(app).await;").expect("the install");
+    assert!(gate < call, "the gate is checked before the install");
+    assert!(body.contains("FOOTER_READY_AT.swap(0,"), "the window is single use");
+    let chk = src.find("async fn check_for_updates(").unwrap();
+    let chk_body = &src[chk..inst];
+    assert!(chk_body.contains("Kind::Signature") && chk_body.contains("update_status::error(\"failed\")"), "a signature failure is reported as failed");
+    assert!(chk_body.contains("footer check SIGNATURE failure"), "and logged on its own line");
 }

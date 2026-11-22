@@ -4,7 +4,7 @@
 pub const LATEST: &str = "latest";
 
 /// Kinds the page may be told (fixed words, never a raw error message).
-const KINDS: [&str; 3] = ["network", "unavailable", "failed"];
+const KINDS: [&str; 4] = ["network", "unavailable", "failed", "wait"];
 
 /// A version kept to letters, digits and . + - , at most 32 characters; "?" when nothing is left.
 pub fn safe_version(v: &str) -> String {
@@ -39,6 +39,8 @@ mod tests {
     fn an_error_answer_is_a_fixed_word() {
         assert_eq!(error("network"), "error:network");
         assert_eq!(error("unavailable"), "error:unavailable");
+        assert_eq!(error("wait"), "error:wait");
+        assert_eq!(error("signature"), "error:failed", "a signature failure is never reported as a connection problem");
         assert_eq!(error("tcp connect error: 10.0.0.1:443 refused"), "error:failed");
         assert_eq!(error(""), "error:failed");
     }
