@@ -4,6 +4,8 @@ const COMMANDS: &[&str] = &[
     "report_unread",
     "report_signed_out",
     "open_external_url",
+    "check_for_updates",
+    "install_update_now",
 ];
 
 fn main() {

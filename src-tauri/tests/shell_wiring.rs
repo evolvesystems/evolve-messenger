@@ -266,3 +266,23 @@ fn the_offline_page_is_wired_into_the_page_load_and_the_navigation_guard() {
     let so_end = so + src[so..].find("\n}\n").unwrap();
     assert!(src[so..so_end].find("offline::swap_allowed").unwrap() < src[so..so_end].find(".navigate(").unwrap(), "and it comes before the navigate");
 }
+
+/// 1.0.11 (the window footer, signed by John 22 Nov 2026): exactly two new commands, each refuses any page but the app's own, neither takes an argument from the page, install touches only the pending update.
+#[test]
+fn the_footer_commands_are_app_only_take_no_argument_and_install_only_the_pending_update() {
+    let src = main_rs();
+    for (name, body_end) in [("async fn check_for_updates(", "async fn install_update_now("), ("async fn install_update_now(", "async fn install_update(")] {
+        let start = src.find(name).expect(name);
+        let end = start + src[start..].find(body_end).unwrap_or(src[start..].len().min(2500));
+        let body = &src[start..end.max(start + 200)];
+        let sig = &src[start..start + src[start..].find('{').unwrap()];
+        assert!(sig.contains("app: tauri::AppHandle, webview: tauri::Webview)"), "{name}: only the handle and the calling webview, no argument from the page: {sig}");
+        assert!(body.contains("if !from_app(&webview)"), "{name}: refuses a page that is not the app's own");
+    }
+    let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(flat.contains("generate_handler![report_unread,report_signed_out,open_external_url,check_for_updates,install_update_now]"), "the handler lists exactly these five");
+    let inst = src.find("async fn install_update_now(").unwrap();
+    let inst_body = &src[inst..inst + 400];
+    assert!(inst_body.contains("install_update(app).await;"), "install_update_now only calls the tray's own install of the pending update");
+    assert!(!inst_body.contains("download(") && !inst_body.contains("Url"), "it never fetches from an address of its own");
+}

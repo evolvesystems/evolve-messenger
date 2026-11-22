@@ -11,6 +11,8 @@
   "permissions": [
     "allow-report-unread",
     "allow-report-signed-out",
-    "allow-open-external-url"
+    "allow-open-external-url",
+    "allow-check-for-updates",
+    "allow-install-update-now"
   ]
 }

@@ -27,6 +27,7 @@ mod quiet;
 mod start;
 mod unread;
 mod update_error;
+mod update_status;
 
 static SIGNED_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const WINDOW: &str = "main";
@@ -220,6 +221,44 @@ async fn check_updates(app: tauri::AppHandle, manual: bool) {
     }
 }
 
+/// The window footer's "Updates" button (1.0.11): the same signed-feed check the tray makes, answered to the page as one short string (update_status). No argument; only the app's own page may ask.
+#[tauri::command]
+async fn check_for_updates(app: tauri::AppHandle, webview: tauri::Webview) -> Result<String, String> {
+    if !from_app(&webview) {
+        return Err("check_for_updates: not allowed from this page".to_string());
+    }
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(_) => return Ok(update_status::error("unavailable")),
+    };
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let version = update.version.clone();
+            if let Some(item) = app.try_state::<InstallItem>() {
+                let _ = item.0.set_text(format!("Install update {} and restart", version));
+                let _ = item.0.set_enabled(true);
+            }
+            *app.state::<PendingUpdate>().0.lock().unwrap() = Some(update);
+            Ok(update_status::ready(&version))
+        }
+        Ok(None) => Ok(update_status::LATEST.to_string()),
+        Err(e) => {
+            diag::log(&format!("update: footer check failed: {}", e));
+            Ok(update_status::error("network"))
+        }
+    }
+}
+
+/// The footer's "Install and restart": installs ONLY the update the shell found itself (PendingUpdate), exactly as the tray item does; it takes no version and no address from the page.
+#[tauri::command]
+async fn install_update_now(app: tauri::AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    if !from_app(&webview) {
+        return Err("install_update_now: not allowed from this page".to_string());
+    }
+    install_update(app).await;
+    Ok(())
+}
+
 async fn install_update(app: tauri::AppHandle) {
     use update_error::{classify, encode, user_text, Stage};
     let update = app.state::<PendingUpdate>().0.lock().unwrap().take();
@@ -304,7 +343,7 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![report_unread, report_signed_out, open_external_url])
+        .invoke_handler(tauri::generate_handler![report_unread, report_signed_out, open_external_url, check_for_updates, install_update_now])
         .setup(|app| {
             let log_dir = app.path().app_log_dir().unwrap_or_else(|_| std::env::temp_dir().join("evolvemessenger-logs"));
             diag::init(log_dir);
