@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "open_external_url",
     "check_for_updates",
     "install_update_now",
+    "notify_message",
 ];
 
 fn main() {

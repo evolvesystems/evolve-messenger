@@ -13,6 +13,7 @@
     "allow-report-signed-out",
     "allow-open-external-url",
     "allow-check-for-updates",
-    "allow-install-update-now"
+    "allow-install-update-now",
+    "allow-notify-message"
   ]
 }

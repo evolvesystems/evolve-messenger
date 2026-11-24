@@ -45,7 +45,33 @@
         if (!e || e.type !== 'unread') return;
         var t = e.total;
         if (typeof t !== 'number' || !isFinite(t) || t < 0 || Math.floor(t) !== t) return; // no usable total: ignore, the poll covers it
+        // EVO-BUG-20541, docs/specs/desktop/MESSENGER_PER_MESSAGE_NOTIFY_SPEC.md: an event that names its message (message_id, sent by the server since 20 Nov) is announced ONE BY ONE, not by a rise of the total.
+        // The total is then reported silent (the shell must not also announce the rise) and the pop-up is its own command with fixed words only: no sender, channel or text.
+        if (typeof e.message_id === 'string' && /^[0-9a-f-]{36}$/i.test(e.message_id)) {
+            window.__TAURI_INTERNALS__.invoke('report_unread', {count: t, silent: true});
+            if (seenBefore(e.message_id) || viewing(e.channel_id)) return;
+            var kind = e.kind === 'dm' || e.kind === 'thread' ? e.kind : 'channel';
+            window.__TAURI_INTERNALS__.invoke('notify_message', {kind: kind, mention: e.mention === true});
+            return;
+        }
         window.__TAURI_INTERNALS__.invoke('report_unread', {count: t});
+    }
+
+    var SEEN = [], SEEN_MAX = 200;
+    // true if this message was announced before (a reconnect can replay an event); remembers the id otherwise. A bounded list, oldest forgotten first.
+    function seenBefore(id) {
+        id = String(id).toLowerCase();
+        if (SEEN.indexOf(id) > -1) return true;
+        SEEN.push(id);
+        if (SEEN.length > SEEN_MAX) SEEN.shift();
+        return false;
+    }
+
+    // The window is in front AND this page is that channel (/chat/channel/{id}): the person is reading it, so no pop-up.
+    function viewing(channelId) {
+        if (typeof channelId !== 'string' || !/^[0-9a-f-]{36}$/i.test(channelId)) return false;
+        var focused = typeof document !== 'undefined' && typeof document.hasFocus === 'function' && document.hasFocus() && !document.hidden;
+        return focused && String(location.pathname).toLowerCase().indexOf('/chat/channel/' + channelId.toLowerCase()) === 0;
     }
 
     async function getKey() {

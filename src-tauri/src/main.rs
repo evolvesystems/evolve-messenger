@@ -22,6 +22,7 @@ use tauri_plugin_updater::UpdaterExt;
 mod badge;
 mod diag;
 mod guard;
+mod notify;
 mod offline;
 mod quiet;
 mod start;
@@ -34,6 +35,8 @@ static SIGNED_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 const WINDOW: &str = "main";
 
 static UNREAD: unread::Tracker = unread::Tracker::new();
+/// 1.0.12: the cap on per-message pop-ups (5 in 10 s, the rest announced as one line).
+static NOTIFY_BURST: notify::Burst = notify::Burst::new();
 /// When the window last left the front (seconds since the epoch); 0 = it is in front now. Drives the automatic-install quiet moment.
 /// Seconds between unread polls while the app runs (hidden or not: a hidden window is when the number and the notification matter most).
 const UNREAD_POLL_SECS: u64 = 15;
@@ -96,7 +99,7 @@ fn from_app(webview: &tauri::Webview) -> bool {
 
 /// The page tells us how many chats are unread (it polls its own endpoint with its own login, so no credentials ever reach this process).
 #[tauri::command]
-async fn report_unread(app: tauri::AppHandle, webview: tauri::Webview, count: i64) -> Result<(), String> {
+async fn report_unread(app: tauri::AppHandle, webview: tauri::Webview, count: i64, silent: Option<bool>) -> Result<(), String> {
     if !from_app(&webview) {
         return Err("report_unread: not allowed from this page".to_string());
     }
@@ -106,9 +109,28 @@ async fn report_unread(app: tauri::AppHandle, webview: tauri::Webview, count: i6
         let _ = tray.set_tooltip(Some(unread::tooltip(count.max(0))));
     }
     show_badge(&app, count.max(0));
-    if new > 0 {
+    // 1.0.12: a silent report (the page announces each message itself through notify_message) moves the badge and the baseline but shows nothing, so a later poll never announces the same rise twice
+    if new > 0 && silent != Some(true) {
         diag::log(&format!("unread rose by {}", new));
         let _ = app.notification().builder().title("Evolve Messenger").body(unread::body(new)).show();
+    }
+    Ok(())
+}
+
+/// One pop-up for one new message (1.0.12). FIXED words only (notify::words): the page chooses a kind, never any text; only the app's own page may ask; at most 5 in 10 seconds (notify::Burst).
+#[tauri::command]
+async fn notify_message(app: tauri::AppHandle, webview: tauri::Webview, kind: String, mention: bool) -> Result<(), String> {
+    if !from_app(&webview) {
+        return Err("notify_message: not allowed from this page".to_string());
+    }
+    match NOTIFY_BURST.record(now_secs().saturating_mul(1000).max(1)) {
+        notify::Decision::Hold => {}
+        notify::Decision::Show { summary } => {
+            if let Some(n) = summary {
+                let _ = app.notification().builder().title("Evolve Messenger").body(notify::summary(n)).show();
+            }
+            let _ = app.notification().builder().title("Evolve Messenger").body(notify::words(&kind, mention)).show();
+        }
     }
     Ok(())
 }
@@ -365,7 +387,7 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![report_unread, report_signed_out, open_external_url, check_for_updates, install_update_now])
+        .invoke_handler(tauri::generate_handler![report_unread, report_signed_out, open_external_url, check_for_updates, install_update_now, notify_message])
         .setup(|app| {
             let log_dir = app.path().app_log_dir().unwrap_or_else(|_| std::env::temp_dir().join("evolvemessenger-logs"));
             diag::init(log_dir);

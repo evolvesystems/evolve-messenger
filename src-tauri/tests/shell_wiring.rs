@@ -227,7 +227,7 @@ fn the_node_harnesses_for_the_page_scripts_pass() {
     if std::process::Command::new("node").arg("--version").output().is_err() {
         return;
     }
-    for (harness, script) in [("tests/links_harness.mjs", "src/links.js"), ("tests/back_to_chat_harness.mjs", "src/back_to_chat.js"), ("tests/offline_harness.mjs", "src/offline.html")] {
+    for (harness, script) in [("tests/links_harness.mjs", "src/links.js"), ("tests/back_to_chat_harness.mjs", "src/back_to_chat.js"), ("tests/offline_harness.mjs", "src/offline.html"), ("tests/per_message_harness.mjs", "src/live_unread.js")] {
         let out = std::process::Command::new("node").arg(harness).arg(script).output().expect("node runs");
         assert!(out.status.success(), "{harness}: {}", String::from_utf8_lossy(&out.stdout));
     }
@@ -280,7 +280,7 @@ fn the_footer_commands_are_app_only_take_no_argument_and_install_only_the_pendin
         assert!(body.contains("if !from_app(&webview)"), "{name}: refuses a page that is not the app's own");
     }
     let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(flat.contains("generate_handler![report_unread,report_signed_out,open_external_url,check_for_updates,install_update_now]"), "the handler lists exactly these five");
+    assert!(flat.contains("generate_handler![report_unread,report_signed_out,open_external_url,check_for_updates,install_update_now,notify_message]"), "the handler lists exactly these six");
     let inst = src.find("async fn install_update_now(").unwrap();
     let inst_body = &src[inst..inst + 900];
     assert!(inst_body.contains("install_update(app).await;"), "install_update_now only calls the tray's own install of the pending update");
@@ -305,4 +305,27 @@ fn the_footer_commands_are_rate_limited_and_a_signature_failure_is_not_a_connect
     let chk_body = &src[chk..inst];
     assert!(chk_body.contains("Kind::Signature") && chk_body.contains("update_status::error(\"failed\")"), "a signature failure is reported as failed");
     assert!(chk_body.contains("footer check SIGNATURE failure"), "and logged on its own line");
+}
+
+/// 1.0.12: the per-message pop-up. notify_message takes a kind and a mention flag only (never text), refuses any page but the app's own, and goes through the burst cap; a silent unread report never notifies.
+#[test]
+fn the_per_message_popup_is_app_only_takes_no_text_and_is_capped_and_a_silent_report_shows_nothing() {
+    let src = main_rs();
+    let start = src.find("async fn notify_message(").expect("notify_message");
+    let end = start + src[start..].find("\n}\n").unwrap();
+    let body = &src[start..end];
+    let sig = &src[start..start + src[start..].find('{').unwrap()];
+    assert!(sig.contains("app: tauri::AppHandle, webview: tauri::Webview, kind: String, mention: bool)"), "only a kind and a flag from the page: {sig}");
+    assert!(body.contains("if !from_app(&webview)"), "refuses a page that is not the app's own");
+    assert!(body.contains("NOTIFY_BURST.record("), "the burst cap is applied");
+    assert!(body.contains("notify::words(&kind, mention)"), "the words are the fixed ones");
+    assert!(!body.contains("format!"), "no text of its own is built here");
+    let us = src.find("async fn report_unread(").unwrap();
+    let ue = us + src[us..].find("\n}\n").unwrap();
+    let ub = &src[us..ue];
+    assert!(ub.contains("silent: Option<bool>"), "the optional silent flag");
+    assert!(ub.contains("if new > 0 && silent != Some(true) {"), "a silent report moves the baseline but never notifies");
+    assert!(ub.find("UNREAD.record(count)").unwrap() < ub.find("silent != Some(true)").unwrap(), "the baseline is recorded before the silent check");
+    let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(flat.contains("modnotify;"), "the notify module is part of the app");
 }
