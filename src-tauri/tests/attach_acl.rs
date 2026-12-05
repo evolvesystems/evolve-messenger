@@ -26,7 +26,8 @@ fn the_page_gets_no_dialog_or_fs_permission_and_no_read_this_path_command() {
 fn the_command_is_origin_guarded_and_size_limited() {
     let main = fs::read_to_string("src/main.rs").unwrap();
     let i = main.find("async fn pick_attachment_files").unwrap();
-    assert!(main[i..i + 700].contains("from_app(&webview)"), "no origin guard");
+    assert!(main[i..i + 700].contains("if !from_app(&webview) {"), "no origin guard (the refusal condition itself is pinned, so `if true` or a dropped `!` fails)");
+    assert!(main[i..i + 700].contains("not allowed from this page"), "the refusal must return an error");
     let attach = fs::read_to_string("src/attach.rs").unwrap();
     assert!(attach.contains("MAX_FILE_BYTES") && attach.contains("MAX_TOTAL_BYTES"));
 }
