@@ -31,3 +31,23 @@ fn the_command_is_origin_guarded_and_size_limited() {
     let attach = fs::read_to_string("src/attach.rs").unwrap();
     assert!(attach.contains("MAX_FILE_BYTES") && attach.contains("MAX_TOTAL_BYTES"));
 }
+
+#[test]
+fn the_origin_guard_runs_before_the_picker_opens() {
+    let main = fs::read_to_string("src/main.rs").unwrap();
+    let i = main.find("async fn pick_attachment_files").unwrap();
+    let body = &main[i..i + main[i..].find("\n}\n").expect("end of pick_attachment_files")];
+    let guard = body.find("if !from_app(&webview) {").expect("origin guard");
+    let dialog = body.find("app.dialog()").expect("the picker is opened here");
+    assert!(guard < dialog, "a page that is not the app's own must be refused BEFORE a file picker opens");
+}
+
+#[test]
+fn from_app_refuses_when_the_page_address_cannot_be_read() {
+    let main = fs::read_to_string("src/main.rs").unwrap();
+    let i = main.find("fn from_app(webview: &tauri::Webview) -> bool {").expect("from_app");
+    let body = &main[i..i + main[i..].find("\n}\n").expect("end of from_app")];
+    assert!(body.contains("Ok(u) => guard::is_app_url(u.scheme(), u.host_str()),"), "only the app's own host may pass");
+    assert!(body.contains("Err(_) => false,"), "an unreadable page address must be refused, never allowed (fail closed)");
+    assert!(!body.contains("=> true"), "no branch of from_app may allow a caller outright");
+}
