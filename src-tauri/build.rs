@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "check_for_updates",
     "install_update_now",
     "notify_message",
+    "pick_attachment_files",
 ];
 
 fn main() {

@@ -14,6 +14,7 @@
     "allow-open-external-url",
     "allow-check-for-updates",
     "allow-install-update-now",
-    "allow-notify-message"
+    "allow-notify-message",
+    "allow-pick-attachment-files"
   ]
 }

@@ -19,6 +19,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
+mod attach;
 mod badge;
 mod diag;
 mod guard;
@@ -115,6 +116,35 @@ async fn report_unread(app: tauri::AppHandle, webview: tauri::Webview, count: i6
         let _ = app.notification().builder().title("Evolve Messenger").body(unread::body(new)).show();
     }
     Ok(())
+}
+
+/// Mail Attach (EVO-BUG-21153): open the OS file picker here and return only the files the person picks (name + base64). No path comes from the page and
+/// no dialog or file-system permission is granted to the remote window (src/attach.rs, ported from EvolveApp 2.4.32). Only the app's own page may ask.
+#[tauri::command]
+async fn pick_attachment_files(app: tauri::AppHandle, webview: tauri::Webview, multiple: bool, extensions: Vec<String>) -> Result<Vec<attach::Picked>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    if !from_app(&webview) {
+        return Err("pick_attachment_files: not allowed from this page".to_string());
+    }
+    let exts = attach::clean_extensions(&extensions);
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut b = app.dialog().file();
+        if !exts.is_empty() {
+            let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+            b = b.add_filter("Allowed files", &refs);
+        }
+        if multiple {
+            b.blocking_pick_files().unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).collect::<Vec<_>>()
+        } else {
+            b.blocking_pick_file().and_then(|p| p.into_path().ok()).into_iter().collect::<Vec<_>>()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if picked.is_empty() {
+        return Ok(Vec::new()); // cancelled
+    }
+    tauri::async_runtime::spawn_blocking(move || attach::read_picked(&picked)).await.map_err(|e| e.to_string())?
 }
 
 /// One pop-up for one new message (1.0.12). FIXED words only (notify::words): the page chooses a kind, never any text; only the app's own page may ask; at most 5 in 10 seconds (notify::Burst).
@@ -387,7 +417,8 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![report_unread, report_signed_out, open_external_url, check_for_updates, install_update_now, notify_message])
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![report_unread, report_signed_out, open_external_url, check_for_updates, install_update_now, notify_message, pick_attachment_files])
         .setup(|app| {
             let log_dir = app.path().app_log_dir().unwrap_or_else(|_| std::env::temp_dir().join("evolvemessenger-logs"));
             diag::init(log_dir);
