@@ -280,7 +280,7 @@ fn the_footer_commands_are_app_only_take_no_argument_and_install_only_the_pendin
         assert!(body.contains("if !from_app(&webview)"), "{name}: refuses a page that is not the app's own");
     }
     let flat: String = src.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(flat.contains("generate_handler![report_unread,report_signed_out,open_external_url,check_for_updates,install_update_now,notify_message]"), "the handler lists exactly these six");
+    assert!(flat.contains("generate_handler![report_unread,report_signed_out,open_external_url,check_for_updates,install_update_now,notify_message,pick_attachment_files]"), "the handler lists exactly these seven");
     let inst = src.find("async fn install_update_now(").unwrap();
     let inst_body = &src[inst..inst + 900];
     assert!(inst_body.contains("install_update(app).await;"), "install_update_now only calls the tray's own install of the pending update");
